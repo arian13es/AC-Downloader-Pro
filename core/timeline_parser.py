@@ -75,10 +75,11 @@ class TimelineParser:
         flv_files = [f for f in all_media if TimelineParser._is_valid_media_file(f)]
         
         if not flv_files:
-            logger.warning(f"No valid FLV/MP4 media files found in {unpacked_dir} "
-                          f"({len(all_media)} files checked, all invalid)")
-            return timeline
-            
+            logger.warning(
+                f"No valid FLV/MP4 media files found in {unpacked_dir} "
+                f"({len(all_media)} files checked, all invalid)"
+            )
+
         stream_map: dict[str, StreamSegment] = {}
         
         for mf in flv_files:
@@ -167,13 +168,15 @@ class TimelineParser:
             if meta_p.exists():
                 try:
                     tree = ET.parse(str(meta_p))
-                    for num in tree.getroot().iter("Number"):
-                        if num.text:
+                    root = tree.getroot()
+                    # Only inspect explicit <duration> elements (never arbitrary <Number>
+                    # tags, which hold screen widths like 1920, ms timestamps, or user IDs).
+                    for dur_el in root.iter("duration"):
+                        if dur_el.text:
                             try:
-                                val = float(num.text)
-                                if 60.0 < val < 86400.0 and val > max_end_time:
+                                val = float(dur_el.text.strip())
+                                if 1.0 <= val < 86400.0 and val > max_end_time:
                                     max_end_time = val
-                                    break
                             except ValueError:
                                 pass
                 except Exception:
@@ -216,7 +219,7 @@ class TimelineParser:
                         time_obj = msg.find(".//Object/time")
                         inner_time = int(time_obj.text) if time_obj is not None and time_obj.text and time_obj.text.isdigit() else t_msg
 
-                        if "streamCreated" in xml_str and name not in stream_starts:
+                        if ("streamCreated" in xml_str or "streamAdded" in xml_str) and name not in stream_starts:
                             stream_starts[name] = inner_time
                         elif "streamRemoved" in xml_str:
                             stream_stops[name] = inner_time

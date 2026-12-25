@@ -3,7 +3,7 @@
 ; Output goes to installer\output\
 
 #define MyAppName "AC-Downloader Pro"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppExeName "AC-Downloader.exe"
 
 [Setup]
@@ -52,6 +52,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchApp,{#MyAppName}}"; F
 
 [UninstallDelete]
 ; User recordings live in Documents\AC-Downloader — never touched.
+Type: filesandordirs; Name: "{localappdata}\AC-Downloader"
 Type: filesandordirs; Name: "{localappdata}\Temp\acdownloader"
 
 [Code]

@@ -60,7 +60,10 @@ def probe_flv(path: Path) -> MediaStreamInfo:
                 return True
 
             max_ts = 0
-            pos = head[8] + 4  # DataOffset + PreviousTagSize0
+            data_offset = int.from_bytes(head[5:9], "big")
+            if data_offset < 9 or data_offset > fsize:
+                return info
+            pos = data_offset + 4  # DataOffset + PreviousTagSize0
             while pos + 11 <= fsize:
                 f.seek(pos)
                 hdr = f.read(11)
@@ -87,15 +90,23 @@ def probe_flv(path: Path) -> MediaStreamInfo:
                     if b0 and (b0[0] & 0x0F) in _VIDEO_FMTS:
                         info.video_codec = _VIDEO_CODECS.get(b0[0] & 0x0F, "")
                         info.has_video = True
-                elif ttype == 18 and info.duration <= 0:
+                elif ttype == 18 and (info.duration <= 0 or info.width == 0 or info.height == 0):
                     f.seek(data_pos)
                     data = f.read(min(dsize, 8192))
-                    i = data.find(b"duration\x00")
-                    if i >= 0 and i + 17 <= len(data) and data[i + 9:i + 10] == b"\x00":
-                        try:
-                            info.duration = struct.unpack(">d", data[i + 10:i + 18])[0]
-                        except struct.error:
-                            pass
+                    for key_bytes, attr in ((b"duration\x00", "duration"), (b"width\x00", "width"), (b"height\x00", "height")):
+                        i = data.find(key_bytes)
+                        val_off = i + len(key_bytes)
+                        if i >= 0 and val_off + 8 <= len(data):
+                            try:
+                                val = struct.unpack(">d", data[val_off:val_off + 8])[0]
+                                if attr == "duration" and info.duration <= 0 and val > 0:
+                                    info.duration = val
+                                elif attr == "width" and info.width == 0 and val > 0:
+                                    info.width = int(round(val))
+                                elif attr == "height" and info.height == 0 and val > 0:
+                                    info.height = int(round(val))
+                            except struct.error:
+                                pass
 
                 # ---- advance to the next tag (with resync) ----
                 nxt = data_pos + dsize + 4  # spec: payload + PreviousTagSize
@@ -117,6 +128,8 @@ def probe_flv(path: Path) -> MediaStreamInfo:
 
             if info.duration <= 0 and max_ts > 0:
                 info.duration = max_ts / 1000.0
+            if info.has_video and 0 < info.width <= 320 and 0 < info.height <= 240:
+                info.is_dummy_video = True
     except OSError:
         pass
     return info

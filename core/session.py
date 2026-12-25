@@ -17,11 +17,29 @@ class Response:
         # Use lower-case keys for consistent header lookup
         self.headers = {k.lower(): v for k, v in raw_resp.headers.items()}
         self._content: bytes | None = None
+        self._closed = False
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            try:
+                self._raw.close()
+            except Exception:
+                pass
+
+    def __enter__(self) -> "Response":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
 
     @property
     def content(self) -> bytes:
         if self._content is None:
-            self._content = self._raw.read()
+            try:
+                self._content = self._raw.read()
+            finally:
+                self.close()
         return self._content
 
     @property
@@ -33,11 +51,14 @@ class Response:
         return self._raw
 
     def iter_content(self, chunk_size: int = 1024 * 64) -> Iterator[bytes]:
-        while True:
-            chunk = self._raw.read(chunk_size)
-            if not chunk:
-                break
-            yield chunk
+        try:
+            while True:
+                chunk = self._raw.read(chunk_size)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            self.close()
 
 class HTTPSession:
     def __init__(self, config: AppConfig = DEFAULT_CONFIG):
@@ -98,7 +119,7 @@ class HTTPSession:
         timeout_val = timeout or self.config.request_timeout
 
         last_exc: Exception | None = None
-        for attempt in range(retries + 1):
+        for attempt in range(max(0, retries) + 1):
             try:
                 resp = self.opener.open(req, timeout=timeout_val)
                 return Response(resp, resp.status, resp.geturl())
@@ -111,7 +132,7 @@ class HTTPSession:
                 if attempt < retries:
                     logger.debug(f"Retrying GET ({attempt + 1}/{retries}) after transport error: {e}")
                     time.sleep(1.5 * (attempt + 1))
-        raise last_exc
+        raise last_exc or RuntimeError(f"HTTP request failed for {url}")
 
     def post(self, url: str, data: dict[str, str] | None = None, headers: dict[str, str] | None = None, timeout: int | None = None, retries: int = 2) -> Response:
         req_headers = dict(self.headers)
@@ -127,7 +148,7 @@ class HTTPSession:
         timeout_val = timeout or self.config.request_timeout
 
         last_exc: Exception | None = None
-        for attempt in range(retries + 1):
+        for attempt in range(max(0, retries) + 1):
             try:
                 resp = self.opener.open(req, timeout=timeout_val)
                 return Response(resp, resp.status, resp.geturl())
@@ -138,7 +159,7 @@ class HTTPSession:
                 if attempt < retries:
                     logger.debug(f"Retrying POST ({attempt + 1}/{retries}) after transport error: {e}")
                     time.sleep(1.5 * (attempt + 1))
-        raise last_exc
+        raise last_exc or RuntimeError(f"HTTP request failed for {url}")
 
 class SessionManager:
     @staticmethod

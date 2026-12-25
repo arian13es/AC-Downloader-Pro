@@ -14,11 +14,11 @@ taskkill /F /IM AC-Downloader.exe >nul 2>&1
 echo.
 echo [1/2] Installing required build tools using UV...
 uv venv .venv
-uv pip install pyinstaller pywin32 customtkinter darkdetect requests urllib3 pymupdf pywebview
+uv pip install -r requirements.txt
 
 echo.
 echo [2/2] Freezing Python code into Standalone Executable...
-uv run pyinstaller -y --noconsole --onedir --icon "installer\app.ico" --version-file "installer\version_info.txt" --manifest "installer\app.manifest" --hidden-import=fitz --hidden-import=pymupdf --collect-all webview --hidden-import=clr_loader --hidden-import=pythonnet --hidden-import=webview.platforms.winforms --hidden-import=webview.platforms.edgechromium --add-data "tools;tools" --add-data "installer/app.ico;." --name "AC-Downloader" main.py
+uv run pyinstaller -y --clean --noconsole --onedir --icon "installer\app.ico" --version-file "installer\version_info.txt" --manifest "installer\app.manifest" --hidden-import=fitz --hidden-import=pymupdf --hidden-import=utils.flv_probe --hidden-import=core.rtmp_downloader --collect-all webview --hidden-import=clr_loader --hidden-import=pythonnet --hidden-import=webview.platforms.winforms --hidden-import=webview.platforms.edgechromium --add-data "tools;tools" --add-data "installer/app.ico;." --name "AC-Downloader" main.py
 
 IF %ERRORLEVEL% NEQ 0 (
     echo.

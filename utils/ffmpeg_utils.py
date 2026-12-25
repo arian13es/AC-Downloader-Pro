@@ -1,12 +1,17 @@
 import json
+import os
 import re
 import shutil
 import subprocess
+import threading
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 from utils.logger import logger
+
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
 
 @dataclass
 class MediaStreamInfo:
@@ -25,10 +30,36 @@ class MediaStreamInfo:
     # visible layer; they exist only to keep the FLV container well-formed.
     is_dummy_video: bool = False
 
+
 class FFmpegUtils:
     @staticmethod
+    def _bundled_tool(name: str) -> str | None:
+        try:
+            from core.config import DEFAULT_CONFIG
+            if name in ("ffmpeg", "ffmpeg.exe"):
+                p = Path(DEFAULT_CONFIG.ffmpeg_path)
+                if p.is_file():
+                    return str(p)
+            elif name in ("ffprobe", "ffprobe.exe"):
+                p = Path(DEFAULT_CONFIG.ffprobe_path)
+                if p.is_file():
+                    return str(p)
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
     def find_executable(name: str) -> str:
-        """Finds the absolute path to ffmpeg or ffprobe binary."""
+        """Finds the absolute path to ffmpeg or ffprobe binary (checking bundled tools/ first)."""
+        # If caller already passed an existing file path, honor it directly
+        p = Path(name)
+        if p.is_file():
+            return str(p)
+
+        bundled = FFmpegUtils._bundled_tool(name)
+        if bundled:
+            return bundled
+
         path = shutil.which(name)
         if path:
             return path
@@ -42,102 +73,80 @@ class FFmpegUtils:
         return name
 
     @staticmethod
-    def detect_best_video_encoder(requested: str = "auto") -> str:
+    def detect_best_video_encoder(requested: str = "auto", ffmpeg_path: str = "ffmpeg") -> str:
         """Detects available hardware video encoders (NVENC, QSV, AMF) or falls back to libx264."""
         if requested not in ["auto", "none"]:
             return f"h264_{requested}"
         if requested == "none":
             return "libx264"
-            
-        ffmpeg_bin = FFmpegUtils.find_executable("ffmpeg")
+
+        ffmpeg_bin = FFmpegUtils.find_executable(ffmpeg_path)
         try:
             res = subprocess.run(
                 [ffmpeg_bin, "-hide_banner", "-encoders"],
                 capture_output=True,
                 text=True,
-                check=False
+                check=False,
+                creationflags=_NO_WINDOW,
             )
             encoders = res.stdout.lower()
-            if "h264_nvenc" in encoders:
-                test = subprocess.run(
-                    [ffmpeg_bin, "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.1", "-c:v", "h264_nvenc", "-f", "null", "-"],
-                    capture_output=True,
-                    check=False
-                )
-                if test.returncode == 0:
-                    return "h264_nvenc"
-            if "h264_qsv" in encoders:
-                test = subprocess.run(
-                    [ffmpeg_bin, "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.1", "-c:v", "h264_qsv", "-f", "null", "-"],
-                    capture_output=True,
-                    check=False
-                )
-                if test.returncode == 0:
-                    return "h264_qsv"
-            if "h264_amf" in encoders:
-                test = subprocess.run(
-                    [ffmpeg_bin, "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.1", "-c:v", "h264_amf", "-f", "null", "-"],
-                    capture_output=True,
-                    check=False
-                )
-                if test.returncode == 0:
-                    return "h264_amf"
+            for enc in ("h264_nvenc", "h264_qsv", "h264_amf"):
+                if enc in encoders:
+                    test = subprocess.run(
+                        [
+                            ffmpeg_bin,
+                            "-f",
+                            "lavfi",
+                            "-i",
+                            "color=c=black:s=64x64:d=0.1",
+                            "-c:v",
+                            enc,
+                            "-f",
+                            "null",
+                            "-",
+                        ],
+                        capture_output=True,
+                        check=False,
+                        creationflags=_NO_WINDOW,
+                    )
+                    if test.returncode == 0:
+                        return enc
         except Exception as e:
             logger.debug(f"Encoder detection error: {e}")
-            
+
         return "libx264"
 
     @staticmethod
-    def probe_media_file(file_path: Path) -> MediaStreamInfo:
-        """Extracts technical stream information.
-
-        FLV files are parsed with the pure-Python inspector first (immune to
-        child-process spawn failures like 0xc0000142 / Smart App Control);
-        ffprobe is only the fallback for exotic containers.
-        """
+    def _probe_via_ffprobe(file_path: Path, ffprobe_path: str = "ffprobe") -> MediaStreamInfo:
         info = MediaStreamInfo()
-        if not file_path.exists() or file_path.stat().st_size == 0:
-            return info
-
-        # Adobe Connect domain knowledge: these streams are pure AMF metadata
-        # (chat / slide events / layout / index / transcript). They never carry
-        # audio or video, and probing them only produces false positives.
-        stem = file_path.stem.lower()
-        if stem.startswith(("ftchat", "ftcontent", "ftstage", "ftvideo",
-                            "indexstream", "mainstream", "transcriptstream")):
-            return info
-
-        if file_path.suffix.lower() == ".flv":
-            try:
-                from utils.flv_probe import probe_flv
-                info = probe_flv(file_path)
-                if info.has_audio or info.has_video or info.duration > 0:
-                    if not info.has_audio and not info.has_video:
-                        logger.warning(f"flv-probe: no media streams in {file_path.name} "
-                                       f"({file_path.stat().st_size} bytes) — data-only stream")
-                    return info
-            except Exception as e:
-                logger.warning(f"flv-probe failed for {file_path.name}: {e} — falling back to ffprobe")
-
-        ffprobe_bin = FFmpegUtils.find_executable("ffprobe")
+        ffprobe_bin = FFmpegUtils.find_executable(ffprobe_path)
         cmd = [
             ffprobe_bin,
-            "-v", "error",
-            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
-            "-of", "json",
-            str(file_path)
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
+            "-of",
+            "json",
+            str(file_path),
         ]
-        
+
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=True,
+                creationflags=_NO_WINDOW,
+            )
             data = json.loads(res.stdout)
-            
+
             if "format" in data and "duration" in data["format"]:
                 try:
                     info.duration = float(data["format"]["duration"])
                 except ValueError:
                     pass
-                    
+
             for s in data.get("streams", []):
                 ctype = s.get("codec_type")
                 if ctype == "video":
@@ -161,37 +170,81 @@ class FFmpegUtils:
                     info.sample_rate = int(s.get("sample_rate", 44100))
                     info.channels = int(s.get("channels", 2))
 
-            # Heuristic dummy-track detection: real webcams/screenshares are never
-            # this small; 160x120 is the canonical Adobe Connect placeholder.
             if info.has_video and 0 < info.width <= 320 and 0 < info.height <= 240:
                 info.is_dummy_video = True
 
             if not info.has_audio and not info.has_video:
-                logger.warning(f"ffprobe: no streams detected in {file_path.name} "
-                               f"({file_path.stat().st_size} bytes)")
+                logger.warning(
+                    f"ffprobe: no streams detected in {file_path.name} ({file_path.stat().st_size} bytes)"
+                )
 
         except subprocess.CalledProcessError as e:
             stderr_tail = (e.stderr or "").strip()[-200:]
-            logger.warning(f"ffprobe failed for {file_path.name} "
-                           f"(exit {e.returncode}): {stderr_tail}")
+            logger.warning(f"ffprobe failed for {file_path.name} (exit {e.returncode}): {stderr_tail}")
         except Exception as e:
             logger.warning(f"ffprobe failed for {file_path.name}: {e}")
 
         return info
 
     @staticmethod
+    def probe_media_file(file_path: Path, ffprobe_path: str = "ffprobe") -> MediaStreamInfo:
+        """Extracts technical stream information.
+
+        FLV files are inspected with the pure-Python parser first; if a video stream
+        is detected without dimensions in `onMetaData`, ffprobe is consulted so
+        160x120 dummy placeholder tracks are accurately flagged.
+        """
+        info = MediaStreamInfo()
+        if not file_path.exists() or file_path.stat().st_size == 0:
+            return info
+
+        # Pure AMF metadata streams (never carry A/V)
+        stem = file_path.stem.lower()
+        if stem.startswith(
+            ("ftchat", "ftcontent", "ftstage", "indexstream", "mainstream", "transcriptstream")
+        ):
+            return info
+
+        if file_path.suffix.lower() == ".flv":
+            try:
+                from utils.flv_probe import probe_flv
+
+                info = probe_flv(file_path)
+                if info.has_video and (info.width == 0 or info.height == 0):
+                    # Supplement missing video dimensions from ffprobe so dummy-track detection works on .flv
+                    fp_info = FFmpegUtils._probe_via_ffprobe(file_path, ffprobe_path)
+                    if fp_info.width > 0 and fp_info.height > 0:
+                        info.width = fp_info.width
+                        info.height = fp_info.height
+                        info.is_dummy_video = fp_info.is_dummy_video
+                        if fp_info.duration > info.duration:
+                            info.duration = fp_info.duration
+                if info.has_audio or info.has_video or info.duration > 0:
+                    if not info.has_audio and not info.has_video:
+                        logger.warning(
+                            f"flv-probe: no media streams in {file_path.name} "
+                            f"({file_path.stat().st_size} bytes) — data-only stream"
+                        )
+                    return info
+            except Exception as e:
+                logger.warning(f"flv-probe failed for {file_path.name}: {e} — falling back to ffprobe")
+
+        return FFmpegUtils._probe_via_ffprobe(file_path, ffprobe_path)
+
+    @staticmethod
     def run_ffmpeg_with_progress(
         cmd: list[str],
         total_duration_sec: float,
-        progress_callback: Optional[Callable[[float, str], None]] = None
+        progress_callback: Optional[Callable[[float, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> bool:
-        """Executes FFmpeg safely, parses stderr stream metrics live, and avoids pipe deadlocks."""
+        """Executes FFmpeg safely, parses stderr stream metrics live, and kills the child on cancel."""
         if not cmd:
             return False
 
         logger.debug(f"Executing FFmpeg: {' '.join(cmd)}")
-
         full_cmd = [cmd[0], "-y", "-nostdin"] + cmd[1:]
+        process: subprocess.Popen | None = None
 
         try:
             process = subprocess.Popen(
@@ -201,7 +254,8 @@ class FFmpegUtils:
                 text=True,
                 encoding="utf-8",
                 errors="ignore",
-                bufsize=1
+                bufsize=1,
+                creationflags=_NO_WINDOW,
             )
 
             time_re = re.compile(r"time=(-?\d+):(\d+):(\d+(?:\.\d+)?)")
@@ -210,6 +264,10 @@ class FFmpegUtils:
 
             if process.stderr:
                 for line in iter(process.stderr.readline, ""):
+                    if cancel_event is not None and cancel_event.is_set():
+                        from core.engine import JobCancelled
+                        raise JobCancelled("Cancellation requested by user.")
+
                     err_tail.append(line.rstrip())
                     t_match = time_re.search(line)
                     s_match = speed_re.search(line)
@@ -228,11 +286,31 @@ class FFmpegUtils:
                 for line in list(err_tail)[-12:]:
                     logger.error(f"  ffmpeg| {line}")
                 return False
-                
+
             if progress_callback:
                 progress_callback(100.0, "Conversion complete (100%)")
             return True
-            
+
         except Exception as e:
+            from core.engine import JobCancelled
+            if isinstance(e, JobCancelled):
+                raise
             logger.error(f"FFmpeg execution error: {e}")
             return False
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                        process.wait(timeout=3)
+                    except Exception:
+                        try:
+                            process.kill()
+                            process.wait(timeout=2)
+                        except Exception:
+                            pass
+                if process.stderr is not None:
+                    try:
+                        process.stderr.close()
+                    except Exception:
+                        pass

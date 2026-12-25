@@ -154,19 +154,26 @@ def parse_slide_schedule(unpacked_dir: Path) -> list[SlideEvent]:
             logger.warning(f"Could not read {p.name}: {e}")
             continue
         for t, body in _iter_messages(text):
-            if "setPdfContentSo" in body or "setContentSo" in body:
+            if "setPdfContentSo" in body or "setContentSo" in body or "setPptLoaderSo" in body:
                 for m in re.finditer(
-                    r"<name>\s*<!\[CDATA\[ctID\]\]>\s*</name>\s*<newValue>\s*<!\[CDATA\[(-?\d+)\]\]>",
+                    r"<name>\s*(?:<!\[CDATA\[)?ctID(?:\]\]>)?\s*</name>\s*<newValue>\s*(?:<!\[CDATA\[)?(-?\d+)(?:\]\]>)?\s*</newValue>",
                     body, re.DOTALL,
                 ):
                     nav_events.append((t, "CTID", m.group(1)))
                 for m in re.finditer(
-                    r"<name>\s*<!\[CDATA\[memento\]\]>\s*</name>\s*<newValue>\s*<!\[CDATA\[([^\]]*)\]\]>",
+                    r"<name>\s*(?:<!\[CDATA\[)?memento(?:\]\]>)?\s*</name>\s*<newValue>\s*(?:<!\[CDATA\[)?([^<\]]*)(?:\]\]>)?\s*</newValue>",
                     body, re.DOTALL,
                 ):
                     pg = re.search(r"tPgNum-(\d+)", m.group(1))
                     if pg:
                         nav_events.append((t, "PAGE", pg.group(1)))
+                # PowerPoint (`producer-hybrid`) slide navigation via setPptLoaderSo
+                if "setPptLoaderSo" in body:
+                    for m in re.finditer(
+                        r"<name>\s*(?:<!\[CDATA\[)?(?:slideIndex|anyChangeSlideIndex)(?:\]\]>)?\s*</name>\s*<newValue>\s*(?:<!\[CDATA\[)?(\d+)(?:\]\]>)?\s*</newValue>",
+                        body, re.DOTALL,
+                    ):
+                        nav_events.append((t, "PAGE", m.group(1)))
 
     if not nav_events:
         logger.info("No share-pod navigation events found; static backdrop will be used.")

@@ -3,6 +3,7 @@ import sys
 def main():
     args = sys.argv[1:]
     if "--cli" in args:
+        sys.argv = [sys.argv[0]] + [a for a in args if a != "--cli"]
         from ui.cli import run_cli
         run_cli()
     elif "--gui" in args:

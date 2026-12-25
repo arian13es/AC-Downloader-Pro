@@ -72,7 +72,7 @@ class AppConfig:
     fps: int = 30
     layout_mode: Literal["smart_pip", "side_by_side", "screenshare_only", "camera_only", "audio_only"] = "smart_pip"
     hwaccel: Literal["auto", "nvenc", "qsv", "amf", "none"] = "auto"
-    keep_raw_files: bool = True
+    keep_raw_files: bool = False
 
     def ensure_directories(self) -> None:
         self.downloads_dir.mkdir(parents=True, exist_ok=True)

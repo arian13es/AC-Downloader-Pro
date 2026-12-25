@@ -98,14 +98,38 @@ class TestWebAPI(unittest.TestCase):
         self.assertTrue(j["success"])
 
     def test_concurrent_start_rejected_while_running(self):
-        self._post("/api/start", {"url": "https://example.com/jobA/?session=x"})
-        time.sleep(0.3)  # let worker start; example.com job fails fast but may linger briefly
-        if not web_ui.STATE.done:
+        gate = threading.Event()
+        entered = threading.Event()
+
+        def slow_process(*args, **kwargs):
+            entered.set()
+            gate.wait(timeout=5)
+            return None
+
+        from unittest.mock import patch
+        with patch.object(web_ui.ACDownloadEngine, "process_recording", side_effect=slow_process):
+            self._post("/api/start", {"url": "https://online4.tabrizu.ac.ir/jobA/?session=x"})
+            self.assertTrue(entered.wait(timeout=3))
             with self.assertRaises(urllib.error.HTTPError) as cm:
-                self._post("/api/start", {"url": "https://example.com/jobB/"})
+                self._post("/api/start", {"url": "https://online4.tabrizu.ac.ir/jobB/"})
             self.assertEqual(cm.exception.code, 409)
-            web_ui.STATE.cancel_event.set()
+            gate.set()
             self._wait_done()
+
+    def test_cross_origin_post_rejected(self):
+        req = urllib.request.Request(
+            self.base + "/api/cancel",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Origin": "https://evil.example.com"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(cm.exception.code, 403)
+
+    def test_result_badge_escapes_title_xss(self):
+        _, body = self._get("/")
+        html = body.decode("utf-8")
+        self.assertIn("${esc(title)}", html)
 
 
 if __name__ == "__main__":

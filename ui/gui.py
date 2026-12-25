@@ -1,17 +1,13 @@
 import sys
 import threading
-import subprocess
 from pathlib import Path
 
-# Auto-install customtkinter if missing
 try:
     import customtkinter as ctk
-except ImportError:
-    try:
-        subprocess.run(["uv", "pip", "install", "customtkinter", "darkdetect"], check=True, capture_output=True)
-    except Exception:
-        subprocess.run([sys.executable, "-m", "pip", "install", "customtkinter", "darkdetect"], check=True, capture_output=True)
-    import customtkinter as ctk
+except ImportError as exc:
+    raise ImportError(
+        "customtkinter is required for --gui mode. Install it with: pip install customtkinter darkdetect"
+    ) from exc
 
 from tkinter import filedialog, messagebox
 from core.config import AppConfig
@@ -32,6 +28,7 @@ class ModernGUI(ctk.CTk):
         self.config = AppConfig()
         self.engine = ACDownloadEngine(self.config)
         self.is_processing = False
+        self.cancel_event = threading.Event()
 
         self._build_ui()
 
@@ -116,16 +113,19 @@ class ModernGUI(ctk.CTk):
         self.log_text.see("end")
 
     def _start_download(self):
+        if self.is_processing:
+            self.cancel_event.set()
+            self.start_btn.configure(state="disabled", text="Cancelling...")
+            return
+
         url = self.url_var.get().strip()
         if not url:
             messagebox.showwarning("Warning", "Please enter a valid Adobe Connect URL.")
             return
 
-        if self.is_processing:
-            return
-
         self.is_processing = True
-        self.start_btn.configure(state="disabled", text="Processing...")
+        self.cancel_event.clear()
+        self.start_btn.configure(state="normal", text="Cancel Operation")
         self.log_text.delete("0.0", "end")
 
         res_map = {"1080p": "1920x1080", "720p": "1280x720", "480p": "854x480"}
@@ -147,10 +147,13 @@ class ModernGUI(ctk.CTk):
                 url=url,
                 cookie=cookie if cookie else None,
                 output_format=fmt,
-                progress_callback=progress_cb
+                progress_callback=progress_cb,
+                cancel_event=self.cancel_event,
             )
             if res:
                 self.after(0, lambda r=res: messagebox.showinfo("Success", f"Video saved successfully!\n{r.name}"))
+            elif self.cancel_event.is_set():
+                self.after(0, lambda: messagebox.showinfo("Cancelled", "Operation cancelled."))
             else:
                 self.after(0, lambda: messagebox.showerror("Error", "Download failed. Check the activity log."))
         except Exception as e:

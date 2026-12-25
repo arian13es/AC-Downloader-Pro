@@ -31,14 +31,15 @@ def run_cli():
     parser = argparse.ArgumentParser(
         description="AC-Downloader Pro: Download and Convert Adobe Connect recorded classes to MP4/MP3."
     )
-    parser.add_argument("url", nargs="?", help="Adobe Connect recording URL (e.g., https://tuvc2.tabrizu.ac.ir/p12345/...)")
+    parser.add_argument("url", nargs="?", help="Adobe Connect recording URL (e.g., https://online4.tabrizu.ac.ir/pXXXXXXXXXXX/?page=m&session=...)")
+    parser.add_argument("--cli", action="store_true", help="Run in command-line interface mode")
     parser.add_argument("-c", "--cookie", help="BREEZESESSION cookie or full Cookie header")
     parser.add_argument("-u", "--username", help="Adobe Connect or LMS username")
     parser.add_argument("-p", "--password", help="Adobe Connect or LMS password")
     parser.add_argument("-b", "--batch", help="Path to text file containing list of recording URLs")
     parser.add_argument("-f", "--format", choices=["mp4", "mp3"], default="mp4", help="Output format (default: mp4)")
     parser.add_argument("-r", "--resolution", choices=["1920x1080", "1280x720", "854x480"], default="1920x1080", help="Output resolution")
-    parser.add_argument("-l", "--layout", choices=["smart_pip", "screenshare_only", "camera_only", "audio_only"], default="smart_pip", help="Video composition layout")
+    parser.add_argument("-l", "--layout", choices=["smart_pip", "side_by_side", "screenshare_only", "camera_only", "audio_only"], default="smart_pip", help="Video composition layout")
     parser.add_argument("-o", "--output-dir", help="Destination folder for downloaded videos")
     parser.add_argument("--keep-raw", action="store_true", help="Keep raw extracted XML/FLV files")
     parser.add_argument("--gui", action="store_true", help="Launch Graphical User Interface")

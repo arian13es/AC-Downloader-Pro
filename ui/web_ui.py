@@ -8,11 +8,13 @@ theme palettes and developer credits.
 """
 import os
 import platform
+import subprocess
 import sys
 import json
 import socket
 import threading
 import time
+import urllib.parse
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,11 +22,13 @@ from pathlib import Path
 
 from core.config import AppConfig
 from core.engine import ACDownloadEngine, JobCancelled
+from core.url_parser import URLParser
 from utils.logger import logger, setup_logger
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 DEVELOPER = {"name": "Arian", "handle": "arian13es", "github": "https://github.com/arian13es"}
-STACK = ["FFmpeg", "swftools", "PyMuPDF", "WebView2", "PyInstaller"]
+STACK = ["FFmpeg", "RTMPS", "swftools", "PyMuPDF", "WebView2", "PyInstaller"]
+MAX_POST_BYTES = 65_536
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -296,15 +300,15 @@ details.adv summary .m{font-family:var(--mono);font-size:.68rem;letter-spacing:.
     <section class="view on" id="view-home">
       <div class="hero">
         <div class="hero-txt">
-          <h1>دانلودر کلاس‌های سامانه tulms <b>دانشگاه تبریز</b></h1>
-          <p>دانلود و بازسازی کامل کلاس‌های Adobe Connect دانشگاه تبریز. صدا، تصویر و تک‌تک اسلایدها — سینک‌شده تا سطح هر صفحه. تمام پردازش کاملاً آفلاین و روی سیستم شما انجام می‌شود.</p>
+          <h1>دانلودر کلاس‌های سامانه LMS <b>دانشگاه تبریز</b></h1>
+          <p>دانلود و بازسازی کامل کلاس‌های Adobe Connect سامانه LMS دانشگاه تبریز (online1–online4). صدا، تصویر و تک‌تک اسلایدهای PDF و پاورپوینت — سینک‌شده تا سطح هر صفحه. تمام پردازش کاملاً محلی روی سیستم شما انجام می‌شود.</p>
         </div>
       </div>
       <div class="sec"><span class="no">01</span><span class="t">ورودی</span><span class="en">INPUT</span></div>
       <div class="field">
         <label><span>لینک کلاس ضبط‌شده</span><span class="lbl-en">RECORDING URL</span></label>
         <div class="inrow">
-          <input type="text" id="url" dir="ltr" placeholder="https://ac.example.ac.ir/xxxxx/?session=..." spellcheck="false">
+          <input type="text" id="url" dir="ltr" placeholder="https://online4.tabrizu.ac.ir/pXXXXXXXXXXX/?page=m&session=breez..." spellcheck="false">
           <button class="mini" onclick="pasteUrl()">PASTE</button>
         </div>
       </div>
@@ -387,7 +391,7 @@ details.adv summary .m{font-family:var(--mono);font-size:.68rem;letter-spacing:.
       <div class="about">
         <div class="big">آرین</div>
         <p class="desc">
-          این برنامه به‌طور ویژه برای دانلود ویدیوهای آموزشی از سامانه tulms <b>دانشگاه تبریز</b> توسعه یافته است. ابزاری برای استخراج آفلاین کلاس‌های Adobe Connect که صدای استاد، تصویر و تمام اسلایدها را استخراج کرده و یک فایل ویدیویی بی‌نقص به شما تحویل می‌دهد. تمام پردازش‌ها روی سیستم شما و بدون نیاز به اینترنت (پس از اتمام دانلود) انجام می‌شود.
+          این برنامه به‌طور ویژه برای دانلود ویدیوهای آموزشی از سامانه LMS <b>دانشگاه تبریز</b> (lms.tabrizu.ac.ir / online1–online4) توسعه یافته است. ابزاری برای استخراج آفلاین کلاس‌های Adobe Connect که صدای استاد، تصویر و تمام اسلایدهای PDF و پاورپوینت را استخراج کرده و یک فایل ویدیویی بی‌نقص به شما تحویل می‌دهد. تمام پردازش‌ها روی سیستم شما و بدون نیاز به سرور واسط انجام می‌شود.
         </p>
         <div class="contacts">
           <a class="contact" href="https://github.com/arian13es" target="_blank" rel="noopener">
@@ -553,11 +557,11 @@ function updateDl(phase,msg){
 function fmtSize(n){if(n==null)return'';if(n>=1048576)return(n/1048576).toFixed(1)+' MB';return Math.max(1,Math.round(n/1024))+' KB'}
 function showResult(files,title,cls){
   const card=document.getElementById('resultCard');card.style.display='block';
-  document.getElementById('resHead').innerHTML=`<span class="badge ${cls}">${title}</span>`;
+  document.getElementById('resHead').innerHTML=`<span class="badge ${esc(cls)}">${esc(title)}</span>`;
   const fl=document.getElementById('files');fl.innerHTML='';
   files.forEach(f=>{
     const d=document.createElement('div');d.className='frow';
-    const tag=f.kind==='pdf'?'PDF':(f.kind==='audio'?'MP3':'MP4');
+    const tag=f.kind==='pdf'?'PDF':(f.kind==='pptx'?'PPTX':(f.kind==='audio'?'MP3':'MP4'));
     d.innerHTML=`<span class="ftag">${tag}</span>
       <div class="fmeta"><div class="fname">${esc(f.name)}</div></div>
       <span class="fsize">${fmtSize(f.size)}${f.folder?' · '+esc(f.folder):''}</span>`;
@@ -594,7 +598,7 @@ async function loadHistory(){
     if(!j.files.length){list.innerHTML='<div class="empty">— بایگانی خالی است —</div>';return;}
     list.innerHTML='';
     j.files.forEach(f=>{const d=document.createElement('div');d.className='frow';
-      const tag=f.kind==='pdf'?'PDF':(f.kind==='audio'?'MP3':'MP4');
+      const tag=f.kind==='pdf'?'PDF':(f.kind==='pptx'?'PPTX':(f.kind==='audio'?'MP3':'MP4'));
       d.innerHTML=`<span class="ftag">${tag}</span>
         <div class="fmeta"><div class="fname">${esc(f.name)}</div></div>
         <span class="fsize">${new Date(f.mtime*1000).toLocaleDateString('fa-IR')} · ${fmtSize(f.size)}</span>`;
@@ -679,22 +683,33 @@ class JobState:
 STATE = JobState()
 
 
-def _collect_output_files(config: AppConfig, output_file: Path | None) -> list[dict]:
+def _collect_output_files(
+    config: AppConfig, output_file: Path | None, meeting_id: str | None = None
+) -> list[dict]:
     files: list[dict] = []
     if output_file is not None and output_file.exists():
         kind = "audio" if output_file.suffix.lower() in (".mp3", ".m4a", ".aac") else "video"
         files.append({"path": str(output_file), "name": output_file.name,
                       "folder": config.downloads_dir.name, "size": output_file.stat().st_size,
                       "kind": kind})
-    for pdf in sorted(config.downloads_dir.glob("*_assets/*.pdf")):
-        files.append({"path": str(pdf), "name": pdf.name,
-                      "folder": f"{config.downloads_dir.name}/{pdf.parent.name}",
-                      "size": pdf.stat().st_size, "kind": "pdf"})
+    if meeting_id:
+        assets_dir = config.downloads_dir / f"{meeting_id}_assets"
+        if assets_dir.exists():
+            for asset in sorted(assets_dir.iterdir()):
+                if not asset.is_file():
+                    continue
+                ext = asset.suffix.lower().lstrip(".")
+                if ext not in ("pdf", "pptx", "ppt"):
+                    continue
+                kind = "pptx" if ext in ("pptx", "ppt") else "pdf"
+                files.append({"path": str(asset), "name": asset.name,
+                              "folder": f"{config.downloads_dir.name}/{assets_dir.name}",
+                              "size": asset.stat().st_size, "kind": kind})
     return files
 
 
 def _scan_history(config: AppConfig) -> list[dict]:
-    """Latest produced media/PDF files under the downloads directory (robust walk)."""
+    """Latest produced media/PDF/PPTX files under the downloads directory (robust walk)."""
     entries: list[dict] = []
     root = config.downloads_dir
     if not root.exists():
@@ -707,10 +722,10 @@ def _scan_history(config: AppConfig) -> list[dict]:
                 p = Path(dirpath) / fn
                 try:
                     ext = p.suffix.lower().lstrip(".")
-                    if "_filter.txt" in fn or "_blank" in fn or ext not in ("mp4", "mp3", "pdf"):
+                    if "_filter.txt" in fn or "_blank" in fn or ext not in ("mp4", "mp3", "pdf", "pptx", "ppt"):
                         continue
                     st = p.stat()
-                    kind = {"mp4": "video", "mp3": "audio", "pdf": "pdf"}[ext]
+                    kind = {"mp4": "video", "mp3": "audio", "pdf": "pdf", "pptx": "pptx", "ppt": "pptx"}[ext]
                     candidates.append((st.st_mtime, p, kind, st.st_size))
                 except OSError:
                     continue
@@ -730,6 +745,16 @@ def _scan_history(config: AppConfig) -> list[dict]:
     return entries
 
 
+def _open_directory(path: Path) -> None:
+    """Opens a folder in the OS file manager (Windows, macOS, Linux)."""
+    if sys.platform.startswith("win"):
+        os.startfile(path)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
 def _run_job(data: dict):
     config = AppConfig()
     config.resolution = data.get("resolution", "1920x1080")
@@ -747,7 +772,12 @@ def _run_job(data: dict):
             STATE.message = msg
 
     output_file = None
+    meeting_id = None
     try:
+        try:
+            meeting_id = URLParser.parse(data.get("url", "")).meeting_id
+        except Exception:
+            meeting_id = None
         output_file = engine.process_recording(
             url=data.get("url", ""),
             cookie=data.get("cookie", ""),
@@ -756,7 +786,7 @@ def _run_job(data: dict):
             cancel_event=STATE.cancel_event,
         )
         success = output_file is not None
-        files = _collect_output_files(config, output_file)
+        files = _collect_output_files(config, output_file, meeting_id=meeting_id)
     except Exception as e:
         logger.error(f"Job crashed: {e}")
         STATE.log(f"[FATAL] {e}", "err")
@@ -830,22 +860,55 @@ class UIRequestHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def _is_local_origin(self) -> bool:
+        """Blocks cross-site POST requests from external web pages to localhost."""
+        origin = self.headers.get("Origin") or self.headers.get("Referer")
+        if not origin:
+            return True  # Non-browser API clients / tests omit Origin
+        try:
+            parsed = urllib.parse.urlparse(origin)
+            return parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        except Exception:
+            return False
+
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", 0))
+        if not self._is_local_origin():
+            self._json({"success": False, "message": "Forbidden origin"}, 403)
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            self._json({"success": False, "message": "Invalid Content-Length"}, 400)
+            return
+        if length < 0 or length > MAX_POST_BYTES:
+            self._json({"success": False, "message": "Request body too large"}, 413)
+            return
         raw = self.rfile.read(length) if length else b"{}"
 
         if self.path == "/api/start":
-            if not STATE.done and STATE.thread and STATE.thread.is_alive():
-                self._json({"success": False, "message": "یک عملیات در حال اجراست؛ ابتدا آن را لغو کنید."}, 409)
-                return
             try:
                 data = json.loads(raw.decode("utf-8"))
-            except json.JSONDecodeError:
+                if not isinstance(data, dict):
+                    raise ValueError("JSON body must be an object")
+            except (json.JSONDecodeError, ValueError):
                 self._json({"success": False, "message": "Bad JSON"}, 400)
                 return
-            STATE.reset()
-            STATE.thread = threading.Thread(target=_run_job, args=(data,), daemon=True)
-            STATE.thread.start()
+
+            with STATE.lock:
+                if not STATE.done and STATE.thread and STATE.thread.is_alive():
+                    self._json({"success": False, "message": "یک عملیات در حال اجراست؛ ابتدا آن را لغو کنید."}, 409)
+                    return
+                STATE.logs = []
+                STATE.phase = ""
+                STATE.pct = 0.0
+                STATE.message = "آماده…"
+                STATE.done = False
+                STATE.success = False
+                STATE.files = []
+                STATE.cancel_event.clear()
+                STATE.thread = threading.Thread(target=_run_job, args=(data,), daemon=True)
+                STATE.thread.start()
             self._json({"success": True, "message": "started"})
 
         elif self.path == "/api/cancel":
@@ -856,7 +919,7 @@ class UIRequestHandler(BaseHTTPRequestHandler):
             config = AppConfig()
             config.ensure_directories()
             try:
-                os.startfile(config.downloads_dir)  # Windows-only by design
+                _open_directory(config.downloads_dir)
                 self._json({"success": True})
             except Exception as e:
                 self._json({"success": False, "message": str(e)})

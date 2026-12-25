@@ -1,10 +1,11 @@
-# AC-Downloader Pro is engineered to run on pure Python Standard Library where possible,
-# but requires the following for the standalone GUI build:
-pyinstaller
-pywin32
-customtkinter
-darkdetect
-requests
-urllib3
-pymupdf
-pywebview
+# Runtime dependencies (core networking & RTMPS use Python Standard Library)
+pymupdf>=1.24.0
+pywebview>=5.0
+
+# Optional legacy Tk GUI (--gui)
+customtkinter>=5.2.0
+darkdetect>=0.8.0
+
+# Windows-only desktop/packaging helpers
+pywin32>=306; sys_platform == "win32"
+pyinstaller>=6.0; sys_platform == "win32"

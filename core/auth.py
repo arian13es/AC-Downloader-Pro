@@ -46,27 +46,32 @@ class Authenticator:
         try:
             if meeting.session_token:
                 session.set_cookie("BREEZESESSION", meeting.session_token, domain=meeting.host, path="/")
-                
-            resp = session.get(meeting.room_url, timeout=15)
+
+            with session.get(meeting.room_url, timeout=15) as resp:
+                _ = resp.status_code
             breeze_cookie = session.get_cookie("BREEZESESSION")
             if breeze_cookie:
                 logger.info(f"Acquired BREEZESESSION from room: {breeze_cookie[:10]}...")
                 return AuthResult(success=True, session_cookie=breeze_cookie)
-                
+
             return AuthResult(success=False, error_message="No session cookie received in guest mode")
         except Exception as e:
             return AuthResult(success=False, error_message=f"Guest probe failed: {e}")
 
     @staticmethod
     def login_adobe_connect(session: HTTPSession, base_url: str, username: str, password: str) -> AuthResult:
-        """Authenticates directly against Adobe Connect XML API (/api/xml?action=login)."""
-        api_url = f"{base_url.rstrip('/')}/api/xml?action=login&login={urllib.parse.quote(username)}&password={urllib.parse.quote(password)}"
+        """Authenticates against Adobe Connect XML API via POST (/api/xml) so credentials stay out of URL logs."""
+        api_url = f"{base_url.rstrip('/')}/api/xml"
         try:
-            resp = session.get(api_url, timeout=20)
-            root = ET.fromstring(resp.text)
+            with session.post(
+                api_url,
+                data={"action": "login", "login": username, "password": password},
+                timeout=20,
+            ) as resp:
+                root = ET.fromstring(resp.text)
             status_elem = root.find(".//status")
             status_code = status_elem.attrib.get("code") if status_elem is not None else None
-            
+
             if status_code == "ok":
                 breeze = session.get_cookie("BREEZESESSION")
                 logger.info("Successfully authenticated via Adobe Connect XML API")

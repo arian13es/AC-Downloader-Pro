@@ -81,7 +81,7 @@ class TestProbeDummyDetection(unittest.TestCase):
     def setUpClass(cls):
         cls.temp_dir = Path(mkdtemp())
         ffmpeg = FFmpegUtils.find_executable("ffmpeg")
-        for name, size in (("dummy.mp4", "160x120"), ("real.mp4", "1280x720")):
+        for name, size in (("dummy.mp4", "160x120"), ("real.mp4", "1280x720"), ("dummy.flv", "160x120"), ("real.flv", "1280x720")):
             FFmpegUtils.run_ffmpeg_with_progress(
                 [ffmpeg, "-f", "lavfi", "-i", f"color=c=black:s={size}:d=0.5", "-an", str(cls.temp_dir / name)],
                 1.0,
@@ -95,6 +95,16 @@ class TestProbeDummyDetection(unittest.TestCase):
 
     def test_normal_resolution_not_dummy(self):
         info = FFmpegUtils.probe_media_file(self.temp_dir / "real.mp4")
+        self.assertTrue(info.has_video)
+        self.assertFalse(info.is_dummy_video)
+
+    def test_tiny_flv_track_flagged_dummy(self):
+        info = FFmpegUtils.probe_media_file(self.temp_dir / "dummy.flv")
+        self.assertTrue(info.has_video)
+        self.assertTrue(info.is_dummy_video)
+
+    def test_normal_flv_resolution_not_dummy(self):
+        info = FFmpegUtils.probe_media_file(self.temp_dir / "real.flv")
         self.assertTrue(info.has_video)
         self.assertFalse(info.is_dummy_video)
 
