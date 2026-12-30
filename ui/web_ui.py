@@ -25,7 +25,7 @@ from core.engine import ACDownloadEngine, JobCancelled
 from core.url_parser import URLParser
 from utils.logger import logger, setup_logger
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 DEVELOPER = {"name": "Arian", "handle": "arian13es", "github": "https://github.com/arian13es"}
 STACK = ["FFmpeg", "RTMPS", "swftools", "PyMuPDF", "WebView2", "PyInstaller"]
 MAX_POST_BYTES = 65_536
@@ -452,10 +452,16 @@ document.addEventListener('click',e=>{
 });
 
 document.getElementById('url').addEventListener('change',autoToken);
+document.getElementById('url').addEventListener('input',autoToken);
+document.getElementById('cookie').addEventListener('input',()=>{
+  document.getElementById('cookie').dataset.manual = document.getElementById('cookie').value.trim() ? '1' : '';
+});
 function autoToken(){
   const u=document.getElementById('url').value;
+  const c=document.getElementById('cookie');
   const m=u.match(/[?&](?:session|ticket|breeze)=([^&]+)/i);
-  if(m&&!document.getElementById('cookie').value)document.getElementById('cookie').value=m[1];
+  if(m && !c.dataset.manual) c.value=m[1];
+  else if(!m && !c.dataset.manual) c.value='';
 }
 async function pasteUrl(){try{const t=await navigator.clipboard.readText();document.getElementById('url').value=t.trim();autoToken();}catch(e){toast('دسترسی به کلیپ‌بورد ممکن نیست','err');}}
 function toast(msg,type=''){const d=document.createElement('div');d.className='toast '+type;d.textContent=msg;
@@ -872,10 +878,6 @@ class UIRequestHandler(BaseHTTPRequestHandler):
             return False
 
     def do_POST(self):
-        if not self._is_local_origin():
-            self._json({"success": False, "message": "Forbidden origin"}, 403)
-            return
-
         try:
             length = int(self.headers.get("Content-Length", 0))
         except ValueError:
@@ -885,6 +887,10 @@ class UIRequestHandler(BaseHTTPRequestHandler):
             self._json({"success": False, "message": "Request body too large"}, 413)
             return
         raw = self.rfile.read(length) if length else b"{}"
+
+        if not self._is_local_origin():
+            self._json({"success": False, "message": "Forbidden origin"}, 403)
+            return
 
         if self.path == "/api/start":
             try:

@@ -66,6 +66,27 @@ class TestLMSAndRegressions(unittest.TestCase):
         self.assertEqual(app, "?rtmp://localhost:8506/flvplayeras3app/7/9900001-1/output/")
         self.assertIn("flvplayeras3app/7/9900001-1/output/", tc_url)
 
+    def test_probe_detects_central_login_as_auth_required(self):
+        from unittest.mock import MagicMock
+        from core.probe import RecordingType
+        from core.session import Response
+
+        def fake_get(url, *args, **kwargs):
+            r = MagicMock(spec=Response)
+            r.__enter__ = lambda s: r
+            r.__exit__ = lambda s, *a: None
+            r.status_code = 200
+            r.headers = {"content-type": "text/html;charset=UTF-8"}
+            r.raw = io.BytesIO(b"<html><title>Adobe Connect Central Login</title></html>")
+            r.text = "<html><head><title>Adobe Connect Central Login</title></head></html>"
+            return r
+
+        fake_session = MagicMock()
+        fake_session.get.side_effect = fake_get
+        meeting = URLParser.parse("https://online4.tabrizu.ac.ir/p1234567890a/?page=m&session=expired")
+        res = RecordingProbe.probe(fake_session, meeting)
+        self.assertEqual(res.recording_type, RecordingType.AUTH_REQUIRED)
+
     def test_amf0_roundtrip(self):
         blob = _amf0_str("connect") + _amf0_num(1.0) + _amf0_obj({"app": "test", "fpad": False, "n": 42}) + _amf0_bool(True)
         decoded = decode_amf0_stream(blob)

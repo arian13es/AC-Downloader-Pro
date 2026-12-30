@@ -72,7 +72,7 @@
 
 ### ویندوز (پیشنهادی — بدون نیاز به پیش‌نیاز)
 آخرین نسخه نصبی ۶۴ بیتی را از صفحه [Releases](https://github.com/arian13es/AC-Downloader-Pro/releases/latest) دانلود و اجرا کنید:
-- **`AC-Downloader-Setup-1.1.0-win64.exe`**
+- **`AC-Downloader-Setup-1.1.1-win64.exe`**
 - نیازی به دسترسی Administrator ندارد و تمام ابزارهای لازم (`FFmpeg`، `FFprobe`، `swfrender`) داخل آن قرار دارند.
 
 ### اجرا از سورس‌کد (لینوکس / مک / توسعه‌دهندگان)

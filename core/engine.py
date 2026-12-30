@@ -99,7 +99,8 @@ class ACDownloadEngine:
                 def rtmp_cb(curr, tot, speed):
                     pct = 30.0 + ((curr / tot) * 30.0) if tot > 0 else 45.0
                     sp_mb = speed / (1024 * 1024)
-                    notify("DOWNLOAD", pct, f"Downloading RTMPS streams ({curr}/{tot}) @ {sp_mb:.2f} MB/s")
+                    done_i = min(int(tot), int(curr) + (0 if curr >= tot else 1))
+                    notify("DOWNLOAD", pct, f"Downloading RTMPS streams ({done_i}/{int(tot)}) @ {sp_mb:.2f} MB/s")
 
                 unpacked_dir = rtmp_dl.download_recording(meeting, probe.rtmp_params, rtmp_cb)
 

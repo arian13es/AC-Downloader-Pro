@@ -809,27 +809,32 @@ class RTMPSRecordingDownloader:
         return nav_events
 
     def _download_media_flv(
-        self, conn: _RTMPConnection, msid: int, stream_name: str, dest_path: Path
+        self,
+        conn: _RTMPConnection,
+        msid: int,
+        stream_name: str,
+        dest_path: Path,
+        progress_cb: Optional[Callable[[int, int, float], None]] = None,
     ) -> int:
-        """Burst-downloads a single A/V stream (`reset=1` + huge buffer) into a valid `.flv` file."""
-        conn.send_msg(2, 4, 0, struct.pack(">HII", 3, msid, 72_000_000))
-        play_msg = (
-            _amf0_str("play")
-            + _amf0_num(0)
-            + b"\x05"
-            + _amf0_str(stream_name)
-            + _amf0_num(0)
-            + _amf0_num(-1)
-            + _amf0_num(1)
-        )
-        conn.send_msg(8, 20, msid, play_msg)
+        """Burst-downloads a single A/V stream into a valid `.flv` file.
 
+        Adobe Media Server 5 caps each RTMP VOD `play()` burst at ~3600s (1 hour)
+        and emits User Control event `31` (BufferEmpty) without `StreamEOF` when
+        the file is longer. When that happens with `last_ts < meta_dur`, we
+        transparently issue continuation `play(stream, start_ms, -1, 1)` requests
+        until the entire stream reaches EOF.
+        """
         tmp_path = dest_path.with_suffix(".flv.part")
         has_audio = False
         has_video = False
         media_tags = 0
-        started = False
         bytes_written = 0
+        meta_dur_ms = 0
+        last_written_ts = -1
+        t_dl = time.monotonic()
+        last_report = t_dl
+        chunk_base_ms = 0
+        max_chunks = 24  # safety bound (24+ hours)
 
         try:
             with open(tmp_path, "wb") as fh:
@@ -837,54 +842,143 @@ class RTMPSRecordingDownloader:
                 fh.write(b"FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00")
                 bytes_written = 13
 
-                while True:
-                    mtype, ts, _, payload = conn.read_msg()
-                    if mtype == 20:
-                        if b"NetStream.Play.Start" in payload:
-                            started = True
-                            # Re-assert huge buffer right after Play.Start for max burst speed
-                            conn.send_msg(2, 4, 0, struct.pack(">HII", 3, msid, 72_000_000))
-                        elif started and (b"NetStream.Play.Stop" in payload or b"NetStream.Play.Complete" in payload):
-                            break
-                        elif b"NetStream.Play.Failed" in payload or b"StreamNotFound" in payload:
-                            logger.debug(f"RTMPS stream unavailable: {stream_name}")
-                            return 0
-                    elif mtype == 8:
-                        has_audio = True
-                        media_tags += 1
-                        _write_flv_tag(fh, 8, ts, payload)
-                        bytes_written += 15 + len(payload)
-                    elif mtype == 9:
-                        has_video = True
-                        media_tags += 1
-                        _write_flv_tag(fh, 9, ts, payload)
-                        bytes_written += 15 + len(payload)
-                    elif mtype == 18:
-                        if b"|RtmpSampleAccess" in payload[:30] or b"onStatus" in payload[:20]:
-                            continue
-                        _write_flv_tag(fh, 18, ts, payload)
-                        bytes_written += 15 + len(payload)
-                    elif mtype == 22:
-                        off = 0
-                        while off + 11 <= len(payload):
-                            st_type = payload[off]
-                            st_len = int.from_bytes(payload[off + 1:off + 4], "big")
-                            st_ts = int.from_bytes(payload[off + 4:off + 7], "big") | (payload[off + 7] << 24)
-                            sub = payload[off + 11:off + 11 + st_len]
-                            if st_type == 8:
+                for chunk_idx in range(max_chunks):
+                    conn.send_msg(2, 4, 0, struct.pack(">HII", 3, msid, 72_000_000))
+                    play_msg = (
+                        _amf0_str("play")
+                        + _amf0_num(0)
+                        + b"\x05"
+                        + _amf0_str(stream_name)
+                        + _amf0_num(chunk_base_ms)
+                        + _amf0_num(-1)
+                        + _amf0_num(1)
+                    )
+                    conn.send_msg(8, 20, msid, play_msg)
+
+                    started = False
+                    chunk_media_tags = 0
+                    chunk_eof = False
+                    chunk_buffer_empty = False
+                    chunk_max_abs_ts = chunk_base_ms
+                    seen_eof_after_start = False
+
+                    while True:
+                        mtype, ts, _, payload = conn.read_msg()
+                        if mtype == 20:
+                            if b"NetStream.Play.Start" in payload:
+                                started = True
+                                conn.send_msg(2, 4, 0, struct.pack(">HII", 3, msid, 72_000_000))
+                            elif started and (b"NetStream.Play.Stop" in payload or b"NetStream.Play.Complete" in payload):
+                                chunk_eof = True
+                                break
+                            elif b"NetStream.Play.Failed" in payload or b"StreamNotFound" in payload:
+                                if chunk_idx == 0:
+                                    logger.debug(f"RTMPS stream unavailable: {stream_name}")
+                                    return 0
+                                chunk_eof = True
+                                break
+                        elif mtype == 4 and len(payload) >= 2:
+                            ev = int.from_bytes(payload[:2], "big")
+                            if started and ev == 1:  # StreamEOF
+                                seen_eof_after_start = True
+                                chunk_eof = True
+                                break
+                            if started and ev == 31:  # BufferEmpty (AMS ~3600s burst cap)
+                                chunk_buffer_empty = True
+                                break
+                        elif mtype == 8:
+                            abs_ts = chunk_base_ms + ts
+                            if abs_ts > chunk_max_abs_ts:
+                                chunk_max_abs_ts = abs_ts
+                            if chunk_idx == 0 or abs_ts > last_written_ts:
                                 has_audio = True
                                 media_tags += 1
-                                _write_flv_tag(fh, 8, st_ts, sub)
-                                bytes_written += 15 + len(sub)
-                            elif st_type == 9:
+                                chunk_media_tags += 1
+                                _write_flv_tag(fh, 8, abs_ts, payload)
+                                bytes_written += 15 + len(payload)
+                                if abs_ts > last_written_ts:
+                                    last_written_ts = abs_ts
+                        elif mtype == 9:
+                            abs_ts = chunk_base_ms + ts
+                            if abs_ts > chunk_max_abs_ts:
+                                chunk_max_abs_ts = abs_ts
+                            if chunk_idx == 0 or abs_ts > last_written_ts:
                                 has_video = True
                                 media_tags += 1
-                                _write_flv_tag(fh, 9, st_ts, sub)
-                                bytes_written += 15 + len(sub)
-                            elif st_type == 18 and b"|RtmpSampleAccess" not in sub[:30] and b"onStatus" not in sub[:20]:
-                                _write_flv_tag(fh, 18, st_ts, sub)
-                                bytes_written += 15 + len(sub)
-                            off += 11 + st_len + 4
+                                chunk_media_tags += 1
+                                _write_flv_tag(fh, 9, abs_ts, payload)
+                                bytes_written += 15 + len(payload)
+                                if abs_ts > last_written_ts:
+                                    last_written_ts = abs_ts
+                        elif mtype == 18:
+                            if b"|RtmpSampleAccess" in payload[:30] or b"onStatus" in payload[:20]:
+                                continue
+                            if chunk_idx == 0 and meta_dur_ms == 0 and b"onMetaData" in payload[:20]:
+                                vals = decode_amf0_stream(payload)
+                                if vals and vals[0] == "onMetaData" and len(vals) >= 2 and isinstance(vals[1], dict):
+                                    dur_val = vals[1].get("duration")
+                                    if isinstance(dur_val, (int, float)) and dur_val > 0:
+                                        meta_dur_ms = int(dur_val * 1000)
+                            if chunk_idx > 0 and b"onMetaData" in payload[:20]:
+                                continue
+                            abs_ts = chunk_base_ms + ts
+                            if chunk_idx == 0 or abs_ts > last_written_ts:
+                                _write_flv_tag(fh, 18, abs_ts, payload)
+                                bytes_written += 15 + len(payload)
+                        elif mtype == 22:
+                            off = 0
+                            while off + 11 <= len(payload):
+                                st_type = payload[off]
+                                st_len = int.from_bytes(payload[off + 1:off + 4], "big")
+                                st_ts = int.from_bytes(payload[off + 4:off + 7], "big") | (payload[off + 7] << 24)
+                                abs_ts = chunk_base_ms + st_ts
+                                sub = payload[off + 11:off + 11 + st_len]
+                                if st_type in (8, 9):
+                                    if abs_ts > chunk_max_abs_ts:
+                                        chunk_max_abs_ts = abs_ts
+                                    if chunk_idx == 0 or abs_ts > last_written_ts:
+                                        if st_type == 8:
+                                            has_audio = True
+                                        else:
+                                            has_video = True
+                                        media_tags += 1
+                                        chunk_media_tags += 1
+                                        _write_flv_tag(fh, st_type, abs_ts, sub)
+                                        bytes_written += 15 + len(sub)
+                                        if abs_ts > last_written_ts:
+                                            last_written_ts = abs_ts
+                                elif st_type == 18 and b"|RtmpSampleAccess" not in sub[:30] and b"onStatus" not in sub[:20]:
+                                    if chunk_idx == 0 or abs_ts > last_written_ts:
+                                        _write_flv_tag(fh, 18, abs_ts, sub)
+                                        bytes_written += 15 + len(sub)
+                                off += 11 + st_len + 4
+
+                        now = time.monotonic()
+                        if progress_cb and now - last_report >= 0.4:
+                            last_report = now
+                            speed = bytes_written / max(0.01, now - t_dl)
+                            progress_cb(bytes_written, max(meta_dur_ms, last_written_ts, 0), speed)
+
+                    if chunk_eof and not chunk_buffer_empty:
+                        break
+                    if chunk_buffer_empty:
+                        # If we already reached the reported end of stream (or got no new media), stop.
+                        if meta_dur_ms > 0 and chunk_max_abs_ts >= meta_dur_ms - 2000:
+                            break
+                        if chunk_media_tags == 0 or chunk_max_abs_ts <= chunk_base_ms + 1000:
+                            break
+                        if meta_dur_ms == 0:
+                            break
+                        next_start = chunk_max_abs_ts
+                        logger.info(
+                            f"RTMPS '{stream_name}' hit AMS burst cap at {next_start / 1000:.1f}s / "
+                            f"{meta_dur_ms / 1000:.1f}s; continuing from {next_start / 1000:.1f}s..."
+                        )
+                        chunk_base_ms = next_start
+                        continue
+                    if seen_eof_after_start:
+                        break
+                    break
 
                 # Patch FLV flags byte cleanly (bit 0 = video, bit 2 = audio)
                 flags = (0x04 if has_audio else 0) | (0x01 if has_video else 0)
@@ -959,8 +1053,18 @@ class RTMPSRecordingDownloader:
 
             for idx, sname in enumerate(media_streams, start=1):
                 dest = target_dir / f"{sname}.flv"
+
+                def _stream_prog(stream_bytes: int, dur_ms: int, stream_speed: float, _i: int = idx, _name: str = sname) -> None:
+                    if progress_callback:
+                        frac = 0.0
+                        if dur_ms > 0:
+                            # Approximate completion within this stream via written bytes/duration ratio isn't exact;
+                            # use a gentle bounded increment so the ring visibly moves during large streams.
+                            frac = min(0.95, (stream_bytes / (stream_bytes + 5 * 1024 * 1024)))
+                        progress_callback((_i - 1) + frac, max(1, total), stream_speed)
+
                 try:
-                    nbytes = self._download_media_flv(conn, msid, sname, dest)
+                    nbytes = self._download_media_flv(conn, msid, sname, dest, progress_cb=_stream_prog)
                     if nbytes > 0:
                         downloaded_ok += 1
                         total_bytes += nbytes
@@ -979,7 +1083,7 @@ class RTMPSRecordingDownloader:
                             cancel_event=self.cancel_event,
                         ) as retry_conn:
                             retry_msid = retry_conn.connect_app(app=app, tc_url=tc_url, ticket=fresh_params["ticket"])
-                            nbytes = self._download_media_flv(retry_conn, retry_msid, sname, dest)
+                            nbytes = self._download_media_flv(retry_conn, retry_msid, sname, dest, progress_cb=_stream_prog)
                             if nbytes > 0:
                                 downloaded_ok += 1
                                 total_bytes += nbytes

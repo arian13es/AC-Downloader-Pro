@@ -1,4 +1,4 @@
-﻿# راهنمای کامل کار با AC-Downloader Pro (نسخه ۱.۱.۰) 🎓
+﻿# راهنمای کامل کار با AC-Downloader Pro (نسخه ۱.۱.۱) 🎓
 
 این راهنما برای استفاده سریع و بی‌دردسر از **AC-Downloader Pro** جهت دانلود کلاس‌های ضبط‌شده از **سامانه LMS دانشگاه تبریز (`lms.tabrizu.ac.ir`)** تهیه شده است.
 
@@ -6,7 +6,7 @@
 
 ## ۱. نصب برنامه (ویندوز)
 
-1. از بخش [Releases](https://github.com/arian13es/AC-Downloader-Pro/releases/latest) فایل **`AC-Downloader-Setup-1.1.0-win64.exe`** را دانلود کنید.
+1. از بخش [Releases](https://github.com/arian13es/AC-Downloader-Pro/releases/latest) فایل **`AC-Downloader-Setup-1.1.1-win64.exe`** را دانلود کنید.
 2. فایل نصبی را اجرا کنید و مراحل نصب را ادامه دهید (نیازی به نصب Python، Chrome یا FFmpeg نیست و نیازی به دسترسی Administrator هم ندارد).
 3. پس از نصب، برنامه از منوی Start یا میانبر دسکتاپ قابل اجراست.
 

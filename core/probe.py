@@ -142,7 +142,13 @@ class RecordingProbe:
                         recording_type=RecordingType.NOT_FOUND,
                         error_message="Recording room was not found on this server.",
                     )
-                if "not authorized" in low or "denied" in low or http_auth_denied:
+                if (
+                    "not authorized" in low
+                    or "denied" in low
+                    or "adobe connect central login" in low
+                    or "<title>login</title>" in low
+                    or http_auth_denied
+                ):
                     return ProbeResult(
                         recording_type=RecordingType.AUTH_REQUIRED,
                         error_message="Session ticket invalid or expired. Refresh your LMS session.",
